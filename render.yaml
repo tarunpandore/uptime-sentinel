@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: uptime-sentinel-api
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: uptime-sentinel-db
+          property: connectionString
+
+  - type: worker
+    name: uptime-sentinel-worker
+    runtime: node
+    plan: starter
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start:worker
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: uptime-sentinel-db
+          property: connectionString
+
+databases:
+  - name: uptime-sentinel-db
+    plan: free

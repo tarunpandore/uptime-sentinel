@@ -1,0 +1,15 @@
+[Unit]
+Description=Uptime Sentinel API & WebSocket Server
+After=network.target postgresql.service redis-server.service
+
+[Service]
+User=deploy
+WorkingDirectory=/opt/uptime-sentinel
+EnvironmentFile=/opt/uptime-sentinel/.env
+ExecStart=/usr/bin/node dist/src/server.js
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

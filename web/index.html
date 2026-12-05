@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Uptime Sentinel — HTTP &amp; TLS Monitor</title>
+    <style>
+      :root {
+        --bg: #0f1115;
+        --panel: #171a21;
+        --border: #262b36;
+        --text: #e6e9ef;
+        --muted: #9aa3b2;
+        --ok: #22c55e;
+        --warn: #f59e0b;
+        --down: #ef4444;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        padding: 32px 20px;
+      }
+      .wrap { max-width: 960px; margin: 0 auto; }
+      header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
+      h1 { margin: 0; font-size: 1.4rem; letter-spacing: -0.02em; }
+      .pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+      form { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 24px; }
+      input, button {
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--panel);
+        color: var(--text);
+        font-size: 14px;
+      }
+      input[name="url"] { flex: 1 1 280px; }
+      button { background: #2563eb; border-color: #2563eb; cursor: pointer; font-weight: 600; }
+      .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+      table { width: 100%; border-collapse: collapse; font-size: 14px; }
+      th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+      th { color: var(--muted); font-weight: 500; font-size: 12px; text-transform: uppercase; }
+      .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+      .up { background: rgba(34, 197, 94, 0.14); color: var(--ok); }
+      .down { background: rgba(239, 68, 68, 0.14); color: var(--down); }
+      .warn { background: rgba(245, 158, 11, 0.14); color: var(--warn); }
+      .del { background: transparent; border: 1px solid var(--border); color: var(--muted); padding: 4px 10px; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <h1>Uptime Sentinel</h1>
+        <span id="ws-status" class="pill">WS: connecting...</span>
+      </header>
+
+      <form id="add-form">
+        <input name="name" placeholder="Name (e.g. Prod API)" />
+        <input name="url" placeholder="https://example.com/health" required />
+        <input name="intervalSec" type="number" value="30" min="10" max="3600" style="width: 110px" />
+        <button type="submit">Add Monitor</button>
+      </form>
+
+      <div class="card">
+        <table>
+          <thead>
+            <tr>
+              <th>Service</th>
+              <th>Status</th>
+              <th>Latency</th>
+              <th>TLS Expiry</th>
+              <th>Last Checked</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <script>
+      const rowsEl = document.getElementById('rows');
+      const wsStatus = document.getElementById('ws-status');
+
+      const esc = (s) =>
+        String(s ?? '')
+          .replaceAll('&', '&amp;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;')
+          .replaceAll('"', '&quot;')
+          .replaceAll("'", '&#39;');
+
+      async function loadMonitors() {
+        const res = await fetch('/api/monitors');
+        const data = await res.json();
+        rowsEl.innerHTML = (data.monitors || []).map((m) => {
+          const status = m.last_ok === null
+            ? '<span class="badge">PENDING</span>'
+            : m.last_ok
+              ? `<span class="badge up">UP (${esc(m.last_status_code)})</span>`
+              : `<span class="badge down">DOWN (${esc(m.last_error || m.last_status_code)})</span>`;
+          const tls = m.last_tls_expiry_days === null
+            ? '—'
+            : m.last_tls_expiry_days <= 21
+              ? `<span class="badge warn">${esc(m.last_tls_expiry_days)}d left</span>`
+              : `${esc(m.last_tls_expiry_days)}d`;
+          return `<tr>
+            <td><strong>${esc(m.name)}</strong><br><small style="color:var(--muted)">${esc(m.url)}</small></td>
+            <td>${status}</td>
+            <td>${esc(m.last_latency_ms ?? '—')} ms</td>
+            <td>${tls}</td>
+            <td>${m.last_checked_at ? esc(new Date(m.last_checked_at).toLocaleTimeString()) : '—'}</td>
+            <td><button class="del" onclick="removeMonitor(${Number(m.id)})">Delete</button></td>
+          </tr>`;
+        }).join('');
+      }
+
+      async function removeMonitor(id) {
+        await fetch(`/api/monitors/${id}`, { method: 'DELETE' });
+        loadMonitors();
+      }
+
+      document.getElementById('add-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        await fetch('/api/monitors', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: fd.get('name'),
+            url: fd.get('url'),
+            intervalSec: Number(fd.get('intervalSec')),
+          }),
+        });
+        e.target.reset();
+        loadMonitors();
+      });
+
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${location.host}/ws`);
+      ws.onopen = () => { wsStatus.textContent = 'WS: live'; };
+      ws.onclose = () => { wsStatus.textContent = 'WS: disconnected'; };
+      ws.onmessage = () => loadMonitors();
+
+      loadMonitors();
+    </script>
+  </body>
+</html>
