@@ -1,3 +1,4 @@
+import { Pool } from 'pg';
 import Redis from 'ioredis';
 
 import { loadConfig } from './config';
@@ -6,7 +7,7 @@ import { log } from './logger';
 import { probeDurationSeconds, probeTotal, tlsCertExpiryDays } from './metrics';
 import { ProbeResult, probeTarget } from './prober';
 
-const CHANNEL = 'sentinel:events';
+export const EVENTS_CHANNEL = 'sentinel:events';
 
 async function sendWebhookAlert(
   webhookUrl: string,
@@ -38,20 +39,24 @@ async function sendWebhookAlert(
   }
 }
 
-async function runTick(): Promise<void> {
-  const cfg = loadConfig();
-  const pool = createPool(cfg.databaseUrl, cfg.pgSsl);
-  const pub = cfg.redisUrl
-    ? new Redis(cfg.redisUrl, { maxRetriesPerRequest: null })
-    : null;
+export interface WorkerHandle {
+  stop: () => Promise<void>;
+}
 
-  await ensureSchema(pool);
+/** Starts the polling loop using shared Postgres/Redis handles and returns a stop hook. */
+export async function startWorker(deps: {
+  pool: Pool;
+  pub: Redis | null;
+  onEvent?: (payload: string) => void;
+}): Promise<WorkerHandle> {
+  const cfg = loadConfig();
+  const { pool, pub, onEvent } = deps;
+  let stopping = false;
+
   log('info', 'uptime-sentinel worker started', {
     pollTickMs: cfg.pollTickMs,
     tlsWarnDays: cfg.tlsWarnDays,
   });
-
-  let stopping = false;
 
   const pollOnce = async () => {
     if (stopping) return;
@@ -131,16 +136,16 @@ async function runTick(): Promise<void> {
           );
         }
 
+        const payload = JSON.stringify({
+          type: 'check',
+          monitorId: monitor.id,
+          name: monitor.name,
+          ...result,
+        });
         if (pub) {
-          await pub.publish(
-            CHANNEL,
-            JSON.stringify({
-              type: 'check',
-              monitorId: monitor.id,
-              name: monitor.name,
-              ...result,
-            }),
-          );
+          await pub.publish(EVENTS_CHANNEL, payload);
+        } else if (onEvent) {
+          onEvent(payload);
         }
       }),
     );
@@ -155,10 +160,27 @@ async function runTick(): Promise<void> {
     });
   }, cfg.pollTickMs);
 
+  return {
+    stop: async () => {
+      stopping = true;
+      clearInterval(timer);
+    },
+  };
+}
+
+async function runStandalone(): Promise<void> {
+  const cfg = loadConfig();
+  const pool = createPool(cfg.databaseUrl, cfg.pgSsl);
+  const pub = cfg.redisUrl
+    ? new Redis(cfg.redisUrl, { maxRetriesPerRequest: null })
+    : null;
+
+  await ensureSchema(pool);
+  const handle = await startWorker({ pool, pub });
+
   const shutdown = async (signal: string) => {
     log('info', 'shutting down worker', { signal });
-    stopping = true;
-    clearInterval(timer);
+    await handle.stop();
     await Promise.allSettled([
       pub ? pub.quit() : Promise.resolve(),
       pool.end(),
@@ -170,7 +192,11 @@ async function runTick(): Promise<void> {
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 }
 
-runTick().catch((err) => {
-  log('error', 'fatal worker startup error', { error: err instanceof Error ? err.message : String(err) });
-  process.exit(1);
-});
+if (require.main === module) {
+  runStandalone().catch((err) => {
+    log('error', 'fatal worker startup error', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    process.exit(1);
+  });
+}

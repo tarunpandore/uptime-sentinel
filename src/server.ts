@@ -6,8 +6,7 @@ import { createApiApp } from './api';
 import { loadConfig } from './config';
 import { createPool, ensureSchema } from './db';
 import { log } from './logger';
-
-const CHANNEL = 'sentinel:events';
+import { EVENTS_CHANNEL, startWorker, WorkerHandle } from './worker';
 
 async function main(): Promise<void> {
   const cfg = loadConfig();
@@ -25,18 +24,34 @@ async function main(): Promise<void> {
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
 
+  const broadcast = (payload: string) => {
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+      }
+    }
+  };
+
   wss.on('connection', (socket) => {
     socket.send(JSON.stringify({ type: 'connected', ts: new Date().toISOString() }));
   });
 
   if (sub) {
-    await sub.subscribe(CHANNEL);
-    sub.on('message', (_channel, payload) => {
-      for (const client of wss.clients) {
-        if (client.readyState === WebSocket.OPEN) {
-          client.send(payload);
-        }
-      }
+    await sub.subscribe(EVENTS_CHANNEL);
+    sub.on('message', (_channel, payload) => broadcast(payload));
+  }
+
+  // Run the prober in-process when explicitly enabled or on Render single-service free tier.
+  const runInProcessWorker =
+    process.env.ENABLE_IN_PROCESS_WORKER === 'true' ||
+    (process.env.RENDER === 'true' && process.env.ENABLE_IN_PROCESS_WORKER !== 'false');
+
+  let workerHandle: WorkerHandle | null = null;
+  if (runInProcessWorker) {
+    workerHandle = await startWorker({
+      pool,
+      pub: redis,
+      onEvent: redis ? undefined : broadcast,
     });
   }
 
@@ -45,11 +60,13 @@ async function main(): Promise<void> {
       port: cfg.port,
       redisEnabled: Boolean(redis),
       pgSsl: cfg.pgSsl,
+      inProcessWorker: Boolean(workerHandle),
     });
   });
 
   const shutdown = async (signal: string) => {
     log('info', 'shutting down API server', { signal });
+    if (workerHandle) await workerHandle.stop();
     wss.close();
     server.close(async () => {
       await Promise.allSettled([
