@@ -3,7 +3,7 @@ import http from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import type { Pool } from 'pg';
 
-import { createApiApp } from '../src/api';
+import { createApiApp, resolveClientId } from '../src/api';
 
 describe('API routes & edge cases', () => {
   let server: http.Server;
@@ -89,11 +89,15 @@ describe('API routes & edge cases', () => {
 
     const created = await fetch(`${baseUrl}/api/monitors`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Client-Id': 'device-abc_123' },
       body: JSON.stringify({ url: 'https://example.com', intervalSec: 2 }),
     });
     assert.equal(created.status, 201);
-    assert.equal(lastInsertParams[2], 10);
+    assert.equal(lastInsertParams[0], 'device-abc_123');
+    assert.equal(lastInsertParams[3], 10);
+
+    assert.equal(resolveClientId(undefined), 'default');
+    assert.equal(resolveClientId('../bad!id'), 'badid');
   });
 
   it('validates IDs on GET/DELETE and hides raw 500 error details', async () => {

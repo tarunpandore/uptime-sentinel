@@ -12,6 +12,13 @@ export interface ApiDeps {
   redis: Redis | null;
 }
 
+/** Extracts a safe per-device client identifier from X-Client-Id (defaults to 'default'). */
+export function resolveClientId(raw: unknown): string {
+  if (typeof raw !== 'string') return 'default';
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  return cleaned.length > 0 ? cleaned : 'default';
+}
+
 /** Builds the Express app cleanly so it can be tested or mounted behind HTTP + WS. */
 export function createApiApp({ pool, redis }: ApiDeps): Express {
   const app = express();
@@ -59,10 +66,12 @@ export function createApiApp({ pool, redis }: ApiDeps): Express {
     res.end(await registry.metrics());
   });
 
-  app.get('/api/monitors', async (_req: Request, res: Response, next: NextFunction) => {
+  app.get('/api/monitors', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const clientId = resolveClientId(req.header('x-client-id'));
       const { rows } = await pool.query(
-        'SELECT * FROM monitors ORDER BY created_at DESC',
+        'SELECT * FROM monitors WHERE client_id = $1 ORDER BY created_at DESC',
+        [clientId],
       );
       res.json({ monitors: rows });
     } catch (err) {
@@ -72,6 +81,7 @@ export function createApiApp({ pool, redis }: ApiDeps): Express {
 
   app.post('/api/monitors', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const clientId = resolveClientId(req.header('x-client-id'));
       const { name, url, intervalSec } = req.body || {};
       if (!url || typeof url !== 'string') {
         res.status(400).json({ error: 'url is required' });
@@ -104,11 +114,11 @@ export function createApiApp({ pool, redis }: ApiDeps): Express {
           : parsed.hostname;
 
       const { rows } = await pool.query(
-        `INSERT INTO monitors (name, url, interval_sec)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (url) DO UPDATE SET name = EXCLUDED.name, interval_sec = EXCLUDED.interval_sec
+        `INSERT INTO monitors (client_id, name, url, interval_sec)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (client_id, url) DO UPDATE SET name = EXCLUDED.name, interval_sec = EXCLUDED.interval_sec
          RETURNING *`,
-        [monitorName, parsed.toString(), safeInterval],
+        [clientId, monitorName, parsed.toString(), safeInterval],
       );
       res.status(201).json({ monitor: rows[0] });
     } catch (err) {
@@ -118,14 +128,18 @@ export function createApiApp({ pool, redis }: ApiDeps): Express {
 
   app.get('/api/monitors/:id/checks', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const clientId = resolveClientId(req.header('x-client-id'));
       const id = Number.parseInt(String(req.params.id), 10);
       if (Number.isNaN(id) || id <= 0) {
         res.status(400).json({ error: 'Invalid monitor id' });
         return;
       }
       const { rows } = await pool.query(
-        'SELECT * FROM checks WHERE monitor_id = $1 ORDER BY checked_at DESC LIMIT 50',
-        [id],
+        `SELECT c.* FROM checks c
+         INNER JOIN monitors m ON m.id = c.monitor_id
+         WHERE c.monitor_id = $1 AND m.client_id = $2
+         ORDER BY c.checked_at DESC LIMIT 50`,
+        [id, clientId],
       );
       res.json({ checks: rows });
     } catch (err) {
@@ -135,12 +149,16 @@ export function createApiApp({ pool, redis }: ApiDeps): Express {
 
   app.delete('/api/monitors/:id', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const clientId = resolveClientId(req.header('x-client-id'));
       const id = Number.parseInt(String(req.params.id), 10);
       if (Number.isNaN(id) || id <= 0) {
         res.status(400).json({ error: 'Invalid monitor id' });
         return;
       }
-      const result = await pool.query('DELETE FROM monitors WHERE id = $1', [id]);
+      const result = await pool.query(
+        'DELETE FROM monitors WHERE id = $1 AND client_id = $2',
+        [id, clientId],
+      );
       if (result.rowCount === 0) {
         res.status(404).json({ error: 'Monitor not found' });
         return;

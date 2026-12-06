@@ -138,6 +138,7 @@ export async function startWorker(deps: {
 
         const payload = JSON.stringify({
           type: 'check',
+          clientId: monitor.client_id,
           monitorId: monitor.id,
           name: monitor.name,
           ...result,

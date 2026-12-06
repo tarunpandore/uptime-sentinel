@@ -83,6 +83,12 @@
     <script>
       const rowsEl = document.getElementById('rows');
       const wsStatus = document.getElementById('ws-status');
+      const CLIENT_KEY = 'sentinel_client_id';
+      const clientId =
+        localStorage.getItem(CLIENT_KEY) ||
+        (crypto.randomUUID ? crypto.randomUUID() : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+      localStorage.setItem(CLIENT_KEY, clientId);
+      const apiHeaders = (extra = {}) => ({ 'X-Client-Id': clientId, ...extra });
 
       const esc = (s) =>
         String(s ?? '')
@@ -93,7 +99,7 @@
           .replaceAll("'", '&#39;');
 
       async function loadMonitors() {
-        const res = await fetch('/api/monitors');
+        const res = await fetch('/api/monitors', { headers: apiHeaders() });
         const data = await res.json();
         rowsEl.innerHTML = (data.monitors || []).map((m) => {
           const status = m.last_ok === null
@@ -118,7 +124,7 @@
       }
 
       async function removeMonitor(id) {
-        await fetch(`/api/monitors/${id}`, { method: 'DELETE' });
+        await fetch(`/api/monitors/${id}`, { method: 'DELETE', headers: apiHeaders() });
         loadMonitors();
       }
 
@@ -127,7 +133,7 @@
         const fd = new FormData(e.target);
         await fetch('/api/monitors', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: apiHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             name: fd.get('name'),
             url: fd.get('url'),
@@ -139,7 +145,7 @@
       });
 
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${location.host}/ws`);
+      const ws = new WebSocket(`${proto}//${location.host}/ws?clientId=${encodeURIComponent(clientId)}`);
       ws.onopen = () => { wsStatus.textContent = 'WS: live'; };
       ws.onclose = () => { wsStatus.textContent = 'WS: disconnected'; };
       ws.onmessage = () => loadMonitors();

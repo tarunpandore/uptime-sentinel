@@ -2,11 +2,15 @@ import http from 'node:http';
 import Redis from 'ioredis';
 import { WebSocket, WebSocketServer } from 'ws';
 
-import { createApiApp } from './api';
+import { createApiApp, resolveClientId } from './api';
 import { loadConfig } from './config';
 import { createPool, ensureSchema } from './db';
 import { log } from './logger';
 import { EVENTS_CHANNEL, startWorker, WorkerHandle } from './worker';
+
+interface ScopedSocket extends WebSocket {
+  clientId?: string;
+}
 
 async function main(): Promise<void> {
   const cfg = loadConfig();
@@ -25,14 +29,24 @@ async function main(): Promise<void> {
   const wss = new WebSocketServer({ server, path: '/ws' });
 
   const broadcast = (payload: string) => {
-    for (const client of wss.clients) {
-      if (client.readyState === WebSocket.OPEN) {
+    let targetClientId: string | undefined;
+    try {
+      targetClientId = (JSON.parse(payload) as { clientId?: string }).clientId;
+    } catch {
+      targetClientId = undefined;
+    }
+    for (const rawClient of wss.clients) {
+      const client = rawClient as ScopedSocket;
+      if (client.readyState !== WebSocket.OPEN) continue;
+      if (!targetClientId || client.clientId === targetClientId) {
         client.send(payload);
       }
     }
   };
 
-  wss.on('connection', (socket) => {
+  wss.on('connection', (socket: ScopedSocket, req) => {
+    const url = new URL(req.url || '/ws', 'http://localhost');
+    socket.clientId = resolveClientId(url.searchParams.get('clientId'));
     socket.send(JSON.stringify({ type: 'connected', ts: new Date().toISOString() }));
   });
 

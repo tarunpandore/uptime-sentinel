@@ -2,6 +2,7 @@ import { Pool } from 'pg';
 
 export interface MonitorRecord {
   id: number;
+  client_id: string;
   name: string;
   url: string;
   interval_sec: number;
@@ -35,13 +36,14 @@ export function createPool(connectionString: string, ssl = false): Pool {
   });
 }
 
-/** Idempotent schema creation so api and worker boot cleanly on an empty database. */
+/** Idempotent schema creation and migration for per-device monitor isolation. */
 export async function ensureSchema(pool: Pool): Promise<void> {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS monitors (
       id SERIAL PRIMARY KEY,
+      client_id TEXT NOT NULL DEFAULT 'default',
       name TEXT NOT NULL,
-      url TEXT NOT NULL UNIQUE,
+      url TEXT NOT NULL,
       interval_sec INTEGER NOT NULL DEFAULT 30,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       last_checked_at TIMESTAMPTZ,
@@ -51,6 +53,11 @@ export async function ensureSchema(pool: Pool): Promise<void> {
       last_tls_expiry_days INTEGER,
       last_error TEXT
     );
+
+    ALTER TABLE monitors ADD COLUMN IF NOT EXISTS client_id TEXT NOT NULL DEFAULT 'default';
+    ALTER TABLE monitors DROP CONSTRAINT IF EXISTS monitors_url_key;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_monitors_client_url ON monitors (client_id, url);
+    CREATE INDEX IF NOT EXISTS idx_monitors_client_created ON monitors (client_id, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS checks (
       id BIGSERIAL PRIMARY KEY,
